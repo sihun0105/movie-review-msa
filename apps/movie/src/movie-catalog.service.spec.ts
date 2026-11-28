@@ -4,12 +4,14 @@ describe('MovieCatalogService', () => {
   const prisma = {
     movie: { count: jest.fn(), findMany: jest.fn() },
     movieScore: { groupBy: jest.fn() },
+    $queryRaw: jest.fn(),
   };
   const service = new MovieCatalogService(prisma as never);
 
   beforeEach(() => jest.resetAllMocks());
 
   it('returns a searchable, paginated movie catalog', async () => {
+    prisma.$queryRaw.mockResolvedValue([{ movieCd: 20256308 }]);
     prisma.movie.count.mockResolvedValue(25);
     prisma.movie.findMany.mockResolvedValue([
       {
@@ -30,7 +32,7 @@ describe('MovieCatalogService', () => {
 
     expect(prisma.movie.count).toHaveBeenCalledWith({
       where: {
-        title: { contains: '인턴' },
+        movieCd: { in: [20256308] },
         genre: { contains: '드라마' },
       },
     });
@@ -68,6 +70,26 @@ describe('MovieCatalogService', () => {
           averageScore: 5,
         },
       ],
+    });
+  });
+
+  it.each(['|', 'ㅣ', '│', '｜'])('matches the normalized title for separator %s', async (separator) => {
+    prisma.$queryRaw.mockResolvedValue([{ movieCd: 20268264 }]);
+    prisma.movie.count.mockResolvedValue(1);
+    prisma.movie.findMany.mockResolvedValue([]);
+
+    await service.getCatalog({
+      query: `임영웅 ${separator}  아임 히어로 더 스타디움 2`,
+      genre: '공연',
+      page: 1,
+      pageSize: 24,
+    });
+
+    const [query, ...values] = prisma.$queryRaw.mock.calls[0];
+    expect(query.join('?')).toContain('REGEXP_REPLACE');
+    expect(values).toContain('임영웅아임히어로더스타디움2');
+    expect(prisma.movie.count).toHaveBeenCalledWith({
+      where: { movieCd: { in: [20268264] }, genre: { contains: '공연' } },
     });
   });
 
