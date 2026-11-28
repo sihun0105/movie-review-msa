@@ -10,6 +10,7 @@ import {
 import { Logger } from '@nestjs/common';
 import axios from 'axios';
 import { MovieTmdbClient, TmdbCastMember } from './movie-tmdb.client';
+import { isSameMovieTitle } from './movie-title-matcher';
 
 export { TmdbCastMember } from './movie-tmdb.client';
 
@@ -99,6 +100,7 @@ export class MovieMetadataClient {
   async fetchKmdbData(
     title: string,
     releaseYear?: number,
+    productionYear = releaseYear,
   ): Promise<Partial<KmdbMovie>> {
     if (!this.kmdbKey) return null;
     try {
@@ -112,9 +114,14 @@ export class MovieMetadataClient {
       }
 
       const results = response.data?.Data?.[0]?.Result ?? [];
-      const result = releaseYear
-        ? results.find((movie) => Number(movie.prodYear) === releaseYear)
-        : results[0];
+      const result = results.find(
+        (movie) =>
+          (!productionYear || Number(movie.prodYear) === productionYear) &&
+          isSameMovieTitle(
+            movie.title?.replace(/!H[SE]/gi, '').replace(/ㅣ/g, '|') ?? '',
+            title.replace(/ㅣ/g, '|'),
+          ),
+      );
       if (!result) return null;
       return {
         title: result.title,

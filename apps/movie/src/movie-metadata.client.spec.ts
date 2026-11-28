@@ -44,6 +44,92 @@ describe('MovieMetadataClient identity matching', () => {
     await expect(client.fetchTmdbData('인턴', 2026)).resolves.toBeNull();
   });
 
+  it('skips a different title from the same year in TMDB search', async () => {
+    const match = {
+      title: '확인 대상',
+      release_date: '2026-01-01',
+      poster_path: '/right.jpg',
+    };
+    mockedAxios.get.mockResolvedValue({
+      data: {
+        results: [
+          { ...match, title: '다른 영화', poster_path: '/wrong.jpg' },
+          match,
+        ],
+      },
+    });
+    await expect(client.fetchTmdbData('확인 대상', 2026)).resolves.toEqual(
+      match,
+    );
+  });
+
+  it('rejects a different title in KMDB even when the production year matches', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: {
+        Data: [
+          {
+            Result: [
+              { title: '다른 영화', prodYear: '2026', posters: 'wrong.jpg' },
+              {
+                title: ' !HS 확인 !HE  대상 ',
+                prodYear: '2026',
+                posters: 'right.jpg',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await expect(
+      client.fetchKmdbData('확인 대상', 2026),
+    ).resolves.toMatchObject({ posters: 'right.jpg' });
+  });
+
+  it('compares the KMDB production year separately from the local release date', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: {
+        Data: [
+          {
+            Result: [
+              {
+                title: '이터널 선샤인',
+                prodYear: '2005',
+                posters: 'wrong.jpg',
+              },
+              {
+                title: '이터널 선샤인',
+                prodYear: '2004',
+                posters: 'right.jpg',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await expect(
+      client.fetchKmdbData('이터널 선샤인', 2005, 2004),
+    ).resolves.toMatchObject({ posters: 'right.jpg' });
+    expect(
+      new URL(mockedAxios.get.mock.calls[0][0]).searchParams.get('releaseDts'),
+    ).toBe('20050101');
+  });
+
+  it('does not use a different-year movie returned for the English title', async () => {
+    mockedAxios.get
+      .mockResolvedValueOnce({ data: { results: [] } })
+      .mockResolvedValueOnce({
+        data: {
+          results: [
+            { original_title: 'Same Name', release_date: '2012-09-09' },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({ data: { results: [] } });
+    await expect(
+      client.fetchTmdbData('한국어 제목', 2026, 'Same Name'),
+    ).resolves.toBeNull();
+  });
+
   it.each([true, false])(
     'checks both movie identity and year after retrying without the title prefix (matching result: %s)',
     async (includeMatch) => {

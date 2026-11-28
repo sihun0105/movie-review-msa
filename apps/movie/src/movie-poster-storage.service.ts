@@ -1,11 +1,19 @@
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import axios from 'axios';
-import * as path from 'path';
 import { createHash } from 'crypto';
+import { detectPosterFormat } from './movie-poster-format';
+
+const PROVIDER_HOSTS = new Set([
+  'image.tmdb.org',
+  'file.koreafilm.or.kr',
+  'www.kmdb.or.kr',
+]);
+
+export type PosterHealth = 'missing' | 'healthy' | 'broken' | 'unverified';
 
 @Injectable()
-export class MoviePosterStorageService {
+export class MoviePosterStorageService implements OnModuleDestroy {
   private readonly logger = new Logger(MoviePosterStorageService.name);
   private readonly storageDriver = process.env.FILE_STORAGE_DRIVER ?? 'local';
   private readonly s3Bucket = process.env.AWS_S3_BUCKET;
@@ -13,48 +21,83 @@ export class MoviePosterStorageService {
   private readonly s3PublicUrl = process.env.AWS_S3_PUBLIC_URL;
   private readonly s3Client = new S3Client({ region: this.s3Region });
 
+  onModuleDestroy() {
+    this.s3Client.destroy();
+  }
+
   async mirrorPoster(posterUrl: string, movieCd: number): Promise<string> {
-    if (!posterUrl || !this.isS3Enabled() || this.isStoredPoster(posterUrl)) {
-      return posterUrl;
-    }
+    if (!posterUrl) return '';
 
     try {
-      const response = await axios.get<ArrayBuffer>(posterUrl, {
-        responseType: 'arraybuffer',
-        timeout: 10000,
-      });
-      const contentType = this.getContentType(response.headers['content-type']);
+      if (!this.canFetch(posterUrl)) return '';
+      if (this.storageDriver === 's3' && !this.s3Bucket) {
+        throw new Error('S3 bucket is not configured');
+      }
+      const { body } = await this.download(posterUrl);
+      const format = detectPosterFormat(body);
+      if (!format || format === 'unverified') {
+        throw new Error('Unsupported or invalid poster data');
+      }
+      if (!this.isS3Enabled() || this.isStoredPoster(posterUrl))
+        return posterUrl;
       const fingerprint = createHash('sha256')
-        .update(posterUrl)
+        .update(body)
         .digest('hex')
-        .slice(0, 12);
-      const key = `posters/${movieCd}-${fingerprint}${this.getExtension(
-        posterUrl,
-        contentType,
-      )}`;
+        .slice(0, 16);
+      const key = `posters/${movieCd}-${fingerprint}.${format.extension}`;
 
       await this.s3Client.send(
         new PutObjectCommand({
           Bucket: this.s3Bucket,
           Key: key,
-          Body: Buffer.from(response.data),
-          ContentType: contentType,
+          Body: body,
+          ContentType: format.contentType,
         }),
         { abortSignal: AbortSignal.timeout(10000) },
       );
 
-      return `${this.getPublicBaseUrl()}/${key}`;
+      const publicUrl = `${this.getPublicBaseUrl()}/${key}`;
+      if (!this.canFetch(publicUrl))
+        throw new Error('Invalid public poster URL');
+      const published = await this.download(publicUrl);
+      if (!published.body.equals(body))
+        throw new Error('Public poster bytes differ');
+      return publicUrl;
     } catch (error) {
       this.logger.warn(
-        `Failed to mirror poster for movieCd=${movieCd}: ${error}`,
+        `Failed to mirror poster for movieCd=${movieCd}: ${
+          axios.isAxiosError(error)
+            ? error.code ?? error.response?.status
+            : error instanceof Error
+            ? error.message
+            : 'unknown error'
+        }`,
       );
-      return posterUrl;
+      return '';
+    }
+  }
+
+  async inspectPoster(posterUrl: string | null): Promise<PosterHealth> {
+    if (!posterUrl?.trim()) return 'missing';
+    if (!this.canFetch(posterUrl)) return 'unverified';
+    try {
+      const { body, contentType } = await this.download(posterUrl);
+      const format = detectPosterFormat(body, contentType);
+      if (!format) return 'broken';
+      return format === 'unverified' ? 'unverified' : 'healthy';
+    } catch (error) {
+      const status = axios.isAxiosError(error)
+        ? error.response?.status
+        : undefined;
+      return status === 404 || status === 410 ? 'broken' : 'unverified';
     }
   }
 
   isReadyPoster(posterUrl?: string | null): boolean {
-    if (!this.isS3Enabled()) return true;
-    return Boolean(posterUrl && this.isStoredPoster(posterUrl));
+    if (this.storageDriver !== 's3') return Boolean(posterUrl);
+    return Boolean(
+      this.s3Bucket && posterUrl && this.isStoredPoster(posterUrl),
+    );
   }
 
   private isS3Enabled(): boolean {
@@ -77,21 +120,33 @@ export class MoviePosterStorageService {
     );
   }
 
-  private getContentType(value: unknown): string {
-    const contentType = Array.isArray(value) ? value[0] : value;
-    return typeof contentType === 'string' && contentType.startsWith('image/')
-      ? contentType.split(';')[0]
-      : 'image/jpeg';
+  private canFetch(value: string): boolean {
+    try {
+      const url = new URL(value);
+      return (
+        url.protocol === 'https:' &&
+        !url.username &&
+        !url.password &&
+        !url.port &&
+        (PROVIDER_HOSTS.has(url.hostname) || this.isStoredPoster(url.href))
+      );
+    } catch {
+      return false;
+    }
   }
 
-  private getExtension(posterUrl: string, contentType: string): string {
-    const extension = path.extname(new URL(posterUrl).pathname).toLowerCase();
-    if (['.jpg', '.jpeg', '.png', '.webp'].includes(extension)) {
-      return extension;
-    }
-
-    if (contentType === 'image/png') return '.png';
-    if (contentType === 'image/webp') return '.webp';
-    return '.jpg';
+  private async download(posterUrl: string) {
+    const response = await axios.get<ArrayBuffer>(posterUrl, {
+      responseType: 'arraybuffer',
+      timeout: 10000,
+      signal: AbortSignal.timeout(10000),
+      maxContentLength: 6 * 1024 * 1024,
+      maxRedirects: 0,
+    });
+    const contentType = response.headers['content-type'];
+    return {
+      body: Buffer.from(response.data),
+      contentType: typeof contentType === 'string' ? contentType : undefined,
+    };
   }
 }

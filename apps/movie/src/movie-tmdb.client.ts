@@ -38,18 +38,15 @@ export class MovieTmdbClient {
         ? `&primary_release_year=${releaseYear}`
         : '';
       const results = await this.search(title, yearQuery);
-      if (!releaseYear) return results[0] ?? null;
       const parts = title.split(TITLE_SEPARATOR).map((part) => part.trim());
       const subtitle = parts.length === 2 && parts[0] ? parts[1] : '';
       const matchesYear = (movie: { release_date?: string }) =>
-        Number(movie.release_date?.slice(0, 4)) === releaseYear;
+        !releaseYear || Number(movie.release_date?.slice(0, 4)) === releaseYear;
       const yearMatches = results.filter(matchesYear);
-      if (!subtitle && yearMatches.length) return yearMatches[0];
+      const fullTitle = parts.join(' ');
+      const directMatch = this.findSeparatedTitle(yearMatches, fullTitle);
+      if (directMatch) return directMatch;
       if (subtitle) {
-        const fullTitle = parts.join(' ');
-        const directMatch = this.findSeparatedTitle(yearMatches, fullTitle);
-        if (directMatch) return directMatch;
-
         const candidates = await this.search(subtitle, yearQuery).catch(
           (error) => {
             this.logger.warn(`Subtitle search failed for "${title}": ${error}`);
@@ -73,7 +70,7 @@ export class MovieTmdbClient {
       }
 
       return alternateTitle
-        ? await this.fetchAlternateTitle(alternateTitle)
+        ? await this.fetchAlternateTitle(alternateTitle, releaseYear)
         : null;
     } catch (error) {
       this.logger.warn(`fetchData failed for "${title}": ${error}`);
@@ -146,17 +143,29 @@ export class MovieTmdbClient {
     );
   }
 
-  private async fetchAlternateTitle(alternateTitle: string) {
+  private async fetchAlternateTitle(
+    alternateTitle: string,
+    releaseYear?: number,
+  ) {
     const title = getSeriesBaseTitle(alternateTitle);
-    const movies = await this.search(title);
+    const hasSeason = title !== alternateTitle;
+    const yearQuery = releaseYear ? `&primary_release_year=${releaseYear}` : '';
+    const movies = (await this.search(title, yearQuery)).filter(
+      (movie) =>
+        !releaseYear || Number(movie.release_date?.slice(0, 4)) === releaseYear,
+    );
     const movie = this.findTitleMatch(movies, title, 'title', 'original_title');
     if (movie) return { ...movie, media_type: 'movie' };
 
-    return this.findTvTitle(title);
+    return this.findTvTitle(title, hasSeason ? undefined : releaseYear);
   }
 
-  private async findTvTitle(title: string) {
-    const shows = await this.search(title, '', 'tv');
+  private async findTvTitle(title: string, releaseYear?: number) {
+    const shows = (await this.search(title, '', 'tv')).filter(
+      (show) =>
+        !releaseYear ||
+        Number(show.first_air_date?.slice(0, 4)) === releaseYear,
+    );
     const show = this.findTitleMatch(shows, title, 'name', 'original_name');
     return show ? { ...show, media_type: 'tv' } : null;
   }
