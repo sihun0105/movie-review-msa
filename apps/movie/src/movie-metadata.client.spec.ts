@@ -93,6 +93,42 @@ describe('MovieMetadataClient identity matching', () => {
     });
   });
 
+  it('finds the English title in the known production year', async () => {
+    const original = {
+      original_title: 'International Title',
+      release_date: '2004-03-19',
+    };
+    mockedAxios.get.mockImplementation(async (url) => ({
+      data: {
+        results:
+          new URL(url).searchParams.get('query') === 'International Title'
+            ? [original]
+            : [],
+      },
+    }));
+    await expect(
+      client.fetchTmdbData('한국어 제목', 2005, 'International Title', 2004),
+    ).resolves.toEqual(original);
+  });
+
+  it('retains the TV fallback for a season title with different production and release years', async () => {
+    const show = {
+      original_name: 'Octonauts Above and Beyond',
+      poster_path: '/tv.jpg',
+    };
+    mockedAxios.get.mockImplementation(async (url) => ({
+      data: { results: new URL(url).pathname === '/3/search/tv' ? [show] : [] },
+    }));
+    await expect(
+      client.fetchTmdbData(
+        '바다 탐험대 옥토넛',
+        2026,
+        'Octonauts Above and Beyond - Season 2',
+        2024,
+      ),
+    ).resolves.toMatchObject({ ...show, media_type: 'tv' });
+  });
+
   it('finds the original release for a marked re-release title', async () => {
     mockedAxios.get
       .mockResolvedValueOnce({ data: { results: [] } })

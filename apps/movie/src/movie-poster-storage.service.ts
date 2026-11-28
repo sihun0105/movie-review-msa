@@ -40,6 +40,7 @@ export class MoviePosterStorageService {
           Body: Buffer.from(response.data),
           ContentType: contentType,
         }),
+        { abortSignal: AbortSignal.timeout(10000) },
       );
 
       return `${this.getPublicBaseUrl()}/${key}`;

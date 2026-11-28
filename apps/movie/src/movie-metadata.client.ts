@@ -18,6 +18,7 @@ interface KoficMovieMetadata {
   genre: string;
   rating: string;
   englishTitle: string;
+  productionYear?: number;
 }
 export class MovieMetadataClient {
   private readonly logger = new Logger(MovieMetadataClient.name);
@@ -49,13 +50,19 @@ export class MovieMetadataClient {
   async fetchKoficMetadata(movieCd: string): Promise<KoficMovieMetadata> {
     try {
       const url = `${this.koficMovieDetailUrl}?key=${this.koficKey}&movieCd=${movieCd}`;
-      const response = await axios.get<KobisMovieDetailResponse>(url);
+      const response = await axios.get<KobisMovieDetailResponse>(url, {
+        timeout: 5000,
+      });
       const movieInfo = response.data?.movieInfoResult?.movieInfo;
+      const productionYear = movieInfo?.prdtYear?.trim();
       return {
         director: this.joinNames(movieInfo?.directors, 'peopleNm'),
         genre: this.joinNames(movieInfo?.genres, 'genreNm'),
         rating: this.joinNames(movieInfo?.audits, 'watchGradeNm'),
         englishTitle: movieInfo?.movieNmEn?.trim() ?? '',
+        productionYear: /^[1-9]\d{3}$/.test(productionYear ?? '')
+          ? Number(productionYear)
+          : undefined,
       };
     } catch (error) {
       this.logger.warn(`fetchKoficMetadata failed for "${movieCd}": ${error}`);
@@ -97,11 +104,11 @@ export class MovieMetadataClient {
     try {
       const year = releaseYear || new Date().getFullYear();
       let url = this.buildKmdbUrl(title, year);
-      let response = await axios.get<KmdbResponse>(url);
+      let response = await axios.get<KmdbResponse>(url, { timeout: 5000 });
 
       if (!response.data?.Data?.[0]?.Result?.length && !releaseYear) {
         url = this.buildKmdbUrl(title);
-        response = await axios.get<KmdbResponse>(url);
+        response = await axios.get<KmdbResponse>(url, { timeout: 5000 });
       }
 
       const results = response.data?.Data?.[0]?.Result ?? [];
@@ -127,8 +134,14 @@ export class MovieMetadataClient {
     title: string,
     releaseYear?: number,
     alternateTitle?: string,
+    productionYear?: number,
   ) {
-    return this.tmdbClient.fetchData(title, releaseYear, alternateTitle);
+    return this.tmdbClient.fetchData(
+      title,
+      releaseYear,
+      alternateTitle,
+      productionYear,
+    );
   }
   async fetchTmdbCast(movieId: number): Promise<TmdbCastMember[]> {
     return this.tmdbClient.fetchCast(movieId);

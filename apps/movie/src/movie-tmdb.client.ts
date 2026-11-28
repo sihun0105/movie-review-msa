@@ -21,8 +21,17 @@ export class MovieTmdbClient {
     title: string,
     releaseYear?: number,
     alternateTitle?: string,
+    productionYear?: number,
   ) {
     try {
+      if (productionYear && productionYear !== releaseYear) {
+        return await this.findByProductionYear(
+          title,
+          productionYear,
+          releaseYear,
+          alternateTitle,
+        );
+      }
       const yearQuery = releaseYear
         ? `&primary_release_year=${releaseYear}`
         : '';
@@ -51,12 +60,70 @@ export class MovieTmdbClient {
     }
   }
 
+  private async findByProductionYear(
+    storedTitle: string,
+    productionYear: number,
+    releaseYear?: number,
+    alternateTitle?: string,
+  ) {
+    const title = getOriginalReleaseTitle(storedTitle) ?? storedTitle;
+    const yearQuery = `&primary_release_year=${productionYear}`;
+    const inYear = (movies: any[], year: number) =>
+      movies.filter(
+        (movie) => Number(movie.release_date?.slice(0, 4)) === year,
+      );
+    const localized = inYear(
+      await this.search(title, yearQuery),
+      productionYear,
+    );
+    const match = this.findTitleMatch(
+      localized,
+      title,
+      'title',
+      'original_title',
+    );
+    if (match || !alternateTitle) return match ?? null;
+
+    const english = inYear(
+      await this.search(alternateTitle, yearQuery),
+      productionYear,
+    );
+    const original = this.findTitleMatch(
+      english,
+      alternateTitle,
+      'title',
+      'original_title',
+    );
+    if (original) return original;
+
+    const seriesTitle = getSeriesBaseTitle(alternateTitle);
+    if (seriesTitle !== alternateTitle) return this.findTvTitle(seriesTitle);
+
+    if (!releaseYear) return null;
+    const localRelease = inYear(
+      await this.search(title, `&primary_release_year=${releaseYear}`),
+      releaseYear,
+    );
+    return (
+      this.findTitleMatch(
+        localRelease,
+        alternateTitle,
+        'title',
+        'original_title',
+      ) ?? null
+    );
+  }
+
   private async fetchAlternateTitle(alternateTitle: string) {
     const title = getSeriesBaseTitle(alternateTitle);
     const movies = await this.search(title);
     const movie = this.findTitleMatch(movies, title, 'title', 'original_title');
     if (movie) return { ...movie, media_type: 'movie' };
 
+    return this.findTvTitle(title);
+  }
+
+  private async findTvTitle(title: string) {
     const shows = await this.search(title, '', 'tv');
     const show = this.findTitleMatch(shows, title, 'name', 'original_name');
     return show ? { ...show, media_type: 'tv' } : null;
@@ -79,6 +146,7 @@ export class MovieTmdbClient {
     try {
       const response = await axios.get(this.creditsUrl(movieId), {
         headers: this.headers,
+        timeout: 5000,
       });
       return response.data?.cast ?? [];
     } catch (error) {
@@ -91,6 +159,7 @@ export class MovieTmdbClient {
     try {
       const response = await axios.get(this.creditsUrl(movieId), {
         headers: this.headers,
+        timeout: 5000,
       });
       return (
         response.data?.crew
@@ -113,7 +182,10 @@ export class MovieTmdbClient {
     const url = `https://api.themoviedb.org/3/search/${type}?query=${encodeURIComponent(
       title,
     )}&language=ko-KR${query}`;
-    const response = await axios.get(url, { headers: this.headers });
+    const response = await axios.get(url, {
+      headers: this.headers,
+      timeout: 5000,
+    });
     return response.data?.results ?? [];
   }
 

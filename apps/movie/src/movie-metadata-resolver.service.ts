@@ -18,6 +18,7 @@ export class MovieMetadataResolverService {
       title,
       releaseYear,
       kofic.englishTitle,
+      kofic.productionYear,
     );
     const poster = tmdb?.poster_path
       ? `https://image.tmdb.org/t/p/w500${tmdb.poster_path}`
