@@ -6,6 +6,8 @@ import {
   isSameMovieTitle,
 } from './movie-title-matcher';
 
+const TITLE_SEPARATOR = /[ㅣ|│｜]/u;
+
 export interface TmdbCastMember {
   id: number;
   name?: string;
@@ -37,10 +39,29 @@ export class MovieTmdbClient {
         : '';
       const results = await this.search(title, yearQuery);
       if (!releaseYear) return results[0] ?? null;
-      const yearMatch = results.find(
-        (movie) => Number(movie.release_date?.slice(0, 4)) === releaseYear,
-      );
-      if (yearMatch) return yearMatch;
+      const parts = title.split(TITLE_SEPARATOR).map((part) => part.trim());
+      const subtitle = parts.length === 2 && parts[0] ? parts[1] : '';
+      const matchesYear = (movie: { release_date?: string }) =>
+        Number(movie.release_date?.slice(0, 4)) === releaseYear;
+      const yearMatches = results.filter(matchesYear);
+      if (!subtitle && yearMatches.length) return yearMatches[0];
+      if (subtitle) {
+        const fullTitle = parts.join(' ');
+        const directMatch = this.findSeparatedTitle(yearMatches, fullTitle);
+        if (directMatch) return directMatch;
+
+        const candidates = await this.search(subtitle, yearQuery).catch(
+          (error) => {
+            this.logger.warn(`Subtitle search failed for "${title}": ${error}`);
+            return [];
+          },
+        );
+        const subtitleMatch = this.findSeparatedTitle(
+          candidates.filter(matchesYear),
+          fullTitle,
+        );
+        if (subtitleMatch) return subtitleMatch;
+      }
 
       const originalTitle = getOriginalReleaseTitle(title);
       if (originalTitle) {
@@ -76,11 +97,9 @@ export class MovieTmdbClient {
       await this.search(title, yearQuery),
       productionYear,
     );
-    const match = this.findTitleMatch(
+    const match = this.findSeparatedTitle(
       localized,
-      title,
-      'title',
-      'original_title',
+      title.split(TITLE_SEPARATOR).join(' '),
     );
     if (match || !alternateTitle) return match ?? null;
 
@@ -111,6 +130,19 @@ export class MovieTmdbClient {
         'title',
         'original_title',
       ) ?? null
+    );
+  }
+
+  private findSeparatedTitle(candidates: any[], fullTitle: string) {
+    return candidates.find((movie) =>
+      [movie.title, movie.original_title].some(
+        (candidate) =>
+          typeof candidate === 'string' &&
+          isSameMovieTitle(
+            candidate.split(TITLE_SEPARATOR).join(' '),
+            fullTitle,
+          ),
+      ),
     );
   }
 

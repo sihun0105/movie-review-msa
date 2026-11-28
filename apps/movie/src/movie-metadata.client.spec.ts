@@ -44,6 +44,51 @@ describe('MovieMetadataClient identity matching', () => {
     await expect(client.fetchTmdbData('인턴', 2026)).resolves.toBeNull();
   });
 
+  it.each([true, false])(
+    'checks both movie identity and year after retrying without the title prefix (matching result: %s)',
+    async (includeMatch) => {
+      const match = {
+        id: 3,
+        title: '임영웅 | 아임 히어로 더 스타디움 2',
+        release_date: '2026-11-18',
+        poster_path: '/stadium-2.jpg',
+      };
+      mockedAxios.get.mockImplementation(async (url) => ({
+        data: {
+          results:
+            new URL(url).searchParams.get('query') ===
+            '아임 히어로 더 스타디움 2'
+              ? [
+                  { ...match, id: 1, title: '아임 히어로 더 스타디움 2' },
+                  { ...match, id: 2, release_date: '2024-08-28' },
+                  ...(includeMatch ? [match] : []),
+                ]
+              : [{ ...match, id: 4, title: '다른 영화' }],
+        },
+      }));
+
+      await expect(
+        client.fetchTmdbData('임영웅ㅣ아임 히어로 더 스타디움 2', 2026),
+      ).resolves.toEqual(includeMatch ? match : null);
+    },
+  );
+
+  it('keeps the original-release fallback when the subtitle request fails', async () => {
+    const original = {
+      title: '가수 | 콘서트 실황',
+      release_date: '2024-08-28',
+      poster_path: '/original.jpg',
+    };
+    mockedAxios.get
+      .mockResolvedValueOnce({ data: { results: [] } })
+      .mockRejectedValueOnce(new Error('subtitle search unavailable'))
+      .mockResolvedValueOnce({ data: { results: [original] } });
+
+    await expect(
+      client.fetchTmdbData('가수 | 콘서트 실황 앙코르', 2026),
+    ).resolves.toEqual(original);
+  });
+
   it('uses the KOFIC English title to find a matching TV poster', async () => {
     mockedAxios.get
       .mockResolvedValueOnce({ data: { results: [] } })
