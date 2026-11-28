@@ -64,6 +64,7 @@ export interface CreateMatchPostRequest {
   userno: number;
   author: string;
   genderCondition: string;
+  movieCd?: number | undefined;
 }
 
 export interface GetMatchPostRequest {

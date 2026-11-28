@@ -60,6 +60,7 @@ message CreateMatchPostRequest {
   int32 userno = 8;
   string author = 9;
   string genderCondition = 10;
+  optional int32 movieCd = 11;
 }
 
 message GetMatchPostRequest {
