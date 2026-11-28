@@ -13,11 +13,16 @@ export class MovieMetadataResolverService {
 
   async resolve({ movieCd, title, releaseYear }: MovieMetadataInput) {
     const kofic = await this.client.fetchKoficMetadata(movieCd);
-    const kmdb = await this.client.fetchKmdbData(title, releaseYear);
+    const kmdb = await this.client.fetchKmdbData(
+      title,
+      releaseYear,
+      kofic.productionYear,
+    );
     const tmdb = await this.client.fetchTmdbData(
       title,
       releaseYear,
       kofic.englishTitle,
+      kofic.productionYear,
     );
     const poster = tmdb?.poster_path
       ? `https://image.tmdb.org/t/p/w500${tmdb.poster_path}`

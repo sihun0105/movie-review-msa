@@ -1,30 +1,79 @@
 import { MySQLPrismaService } from '@app/prisma';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Redis } from 'ioredis';
 import { MovieMetadataResolverService } from './movie-metadata-resolver.service';
 import { MoviePosterStorageService } from './movie-poster-storage.service';
 
 @Injectable()
-export class MoviePosterBackfillService {
+export class MoviePosterBackfillService implements OnModuleDestroy {
   private readonly logger = new Logger(MoviePosterBackfillService.name);
+  private readonly cursorKey = 'movie:poster-backfill:before-movie-cd';
+  private readonly redis?: Redis;
+  private cursorLoaded = false;
+  private beforeMovieCd?: number;
+  private activeRun?: Promise<void>;
 
   constructor(
     private readonly prisma: MySQLPrismaService,
     private readonly resolver: MovieMetadataResolverService,
     private readonly storage: MoviePosterStorageService,
-  ) {}
+  ) {
+    const redisUrl = process.env.MOVIE_POSTER_REDIS_URL;
+    if (redisUrl) {
+      this.redis = new Redis(redisUrl, {
+        lazyConnect: true,
+        connectTimeout: 1500,
+        commandTimeout: 2000,
+        maxRetriesPerRequest: 1,
+      });
+      this.redis.on('error', () =>
+        this.logger.warn('Poster cursor Redis connection error'),
+      );
+    }
+  }
 
-  async run(limit = 40): Promise<void> {
-    const cutoff = new Date();
-    cutoff.setMonth(cutoff.getMonth() - 24);
-    const movies = await this.prisma.movie.findMany({
+  onModuleDestroy() {
+    this.redis?.disconnect();
+  }
+
+  run(limit = 40): Promise<void> {
+    this.activeRun ??= this.processBatch(limit).finally(() => {
+      this.activeRun = undefined;
+    });
+    return this.activeRun;
+  }
+
+  private findMissingPosters(limit: number) {
+    return this.prisma.movie.findMany({
       where: {
-        openDt: { gte: cutoff },
+        movieCd:
+          this.beforeMovieCd === undefined
+            ? undefined
+            : { lt: this.beforeMovieCd },
         OR: [{ poster: null }, { poster: '' }],
       },
-      orderBy: [{ openDt: 'desc' }, { movieCd: 'desc' }],
+      orderBy: { movieCd: 'desc' },
       take: limit,
       select: { movieCd: true, title: true, openDt: true },
     });
+  }
+
+  private async processBatch(limit: number): Promise<void> {
+    if (this.redis && !this.cursorLoaded) {
+      this.cursorLoaded = true;
+      try {
+        const cursor = Number(await this.redis.get(this.cursorKey));
+        if (Number.isSafeInteger(cursor) && cursor > 0)
+          this.beforeMovieCd = cursor;
+      } catch {
+        this.logger.warn('Could not read persisted poster cursor');
+      }
+    }
+    let movies = await this.findMissingPosters(limit);
+    if (!movies.length && this.beforeMovieCd !== undefined) {
+      this.beforeMovieCd = undefined;
+      movies = await this.findMissingPosters(limit);
+    }
     let updated = 0;
 
     for (let index = 0; index < movies.length; index += 4) {
@@ -42,9 +91,12 @@ export class MoviePosterBackfillService {
             metadata.poster,
             movie.movieCd,
           );
-          if (!poster) return;
-          await this.prisma.movie.update({
-            where: { movieCd: movie.movieCd },
+          if (!poster || !this.storage.isReadyPoster(poster)) return;
+          const result = await this.prisma.movie.updateMany({
+            where: {
+              movieCd: movie.movieCd,
+              OR: [{ poster: null }, { poster: '' }],
+            },
             data: {
               poster,
               ...(metadata.plot && { plot: metadata.plot }),
@@ -53,7 +105,7 @@ export class MoviePosterBackfillService {
               ...(metadata.rating && { ratting: metadata.rating }),
             },
           });
-          updated += 1;
+          updated += result.count;
         }),
       );
       results.forEach((result) => {
@@ -63,6 +115,15 @@ export class MoviePosterBackfillService {
       });
     }
 
+    this.beforeMovieCd =
+      movies.length === limit ? movies[movies.length - 1]?.movieCd : undefined;
+    if (this.redis) {
+      try {
+        await this.redis.set(this.cursorKey, String(this.beforeMovieCd ?? 0));
+      } catch {
+        this.logger.warn('Could not persist poster cursor');
+      }
+    }
     this.logger.log(
       `Poster backfill completed: ${updated}/${movies.length} updated`,
     );

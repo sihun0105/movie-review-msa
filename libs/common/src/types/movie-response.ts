@@ -152,6 +152,7 @@ export interface KobisMovieDetailResponse {
       movieCd: string;
       movieNm: string;
       movieNmEn?: string;
+      prdtYear?: string;
       directors: {
         peopleNm: string;
       }[];

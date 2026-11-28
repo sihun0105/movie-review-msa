@@ -39,3 +39,15 @@ make generate_grpc_code
 pnpm prisma generate --schema=prisma/mysql.schema.prisma
 pnpm prisma generate --schema=prisma/postgres.schema.prisma
 ```
+
+### 운영 영화 포스터 점검
+
+영화 서비스 배포 후 백엔드 Compose 디렉터리에서 실행한다. `audit`는 한 번에 최대 40편의 상태를 출력하며, 다음 페이지는 응답의 `nextBeforeMovieCd`를 넘긴다.
+
+```bash
+docker compose exec -T movie-service node dist/apps/movie/src/main.js posters audit
+docker compose exec -T movie-service node dist/apps/movie/src/main.js posters retry 20050082
+docker compose exec -T movie-service node dist/apps/movie/src/main.js posters audit --repair
+```
+
+`audit`는 기본적으로 읽기 전용이다. `retry`나 `audit --repair`는 비어 있거나 깨진 것이 확인된 포스터만 복구하며, 새 JPEG·PNG가 공개 HTTPS URL에서 확인된 뒤 DB를 갱신한다. 지원하지 않는 이미지 형식·호스트와 일시적인 요청 실패는 `unverified`로 표시한다. 결과 JSON은 stdout에, 진단 메시지는 stderr에 출력한다.

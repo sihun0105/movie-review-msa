@@ -4,6 +4,7 @@ describe('AuthService verification email flow', () => {
   const prisma = { user: { findUnique: jest.fn() } };
   const email = { sendVerificationCode: jest.fn() };
   const resetTokens = {};
+  const sessions = {};
   const verificationCodes = {
     save: jest.fn(),
     discardIfCurrent: jest.fn(),
@@ -14,6 +15,7 @@ describe('AuthService verification email flow', () => {
     email as never,
     resetTokens as never,
     verificationCodes as never,
+    sessions as never,
   );
 
   beforeEach(() => {

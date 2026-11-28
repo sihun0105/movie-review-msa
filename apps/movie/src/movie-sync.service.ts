@@ -74,6 +74,9 @@ export class MovieSyncService implements OnModuleInit {
           poster,
           +movieData.movieCd,
         );
+        const readyPoster = this.posterStorage.isReadyPoster(storedPoster)
+          ? storedPoster
+          : '';
 
         await this.prisma.movie.upsert({
           where: { movieCd: +movieData.movieCd },
@@ -83,7 +86,7 @@ export class MovieSyncService implements OnModuleInit {
             updatedAt: new Date(),
             rankInten: movieData.rankInten,
             rankOldAndNew: movieData.rankOldAndNew,
-            ...(storedPoster && { poster: storedPoster }),
+            ...(readyPoster && { poster: readyPoster }),
             ...(plot && { plot }),
             ...(director && { director }),
             ...(genre && { genre }),
@@ -95,7 +98,7 @@ export class MovieSyncService implements OnModuleInit {
             audience: +movieData.audiAcc,
             rank: +movieData.rank,
             vector: [],
-            poster: storedPoster,
+            poster: readyPoster,
             rankInten: movieData.rankInten,
             rankOldAndNew: movieData.rankOldAndNew,
             openDt: new Date(movieData.openDt),
