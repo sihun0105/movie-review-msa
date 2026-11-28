@@ -68,6 +68,7 @@ model Movie {
   MovieActor    MovieActor[]
   DirectorFilmography DirectorFilmography[]
   movieScores   movieScore[]
+  matchAlerts   MovieMatchAlert[]
 
   @@index([movieCd], map: "movieId")
 }
@@ -128,6 +129,7 @@ model User {
   ChatRoomMember   ChatRoomMember[]
   ChatMessage      ChatMessage[]
   Notification     Notification[]
+  movieMatchAlerts MovieMatchAlert[]
 
   @@index([lastActiveAt], map: "User_lastActiveAt_idx")
 }
@@ -387,4 +389,15 @@ model Notification {
 
   @@index([userId, isRead])
   @@map("notifications")
+}
+
+model MovieMatchAlert {
+  userId  Int
+  movieCd Int
+  User    User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  Movie   Movie @relation(fields: [movieCd], references: [movieCd], onDelete: Cascade)
+
+  @@id([userId, movieCd])
+  @@index([movieCd, userId])
+  @@map("movie_match_alerts")
 }

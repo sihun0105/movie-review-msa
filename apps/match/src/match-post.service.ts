@@ -28,6 +28,7 @@ import {
   normalizeGenderCondition,
 } from './match-gender-condition';
 import { MatchPostMineService } from './match-post-mine.service';
+import { notifyMovieMatchSubscribers } from './movie-match-notifications';
 
 const POST_INCLUDE = {
   User: true,
@@ -106,19 +107,23 @@ export class MatchPostService {
 
     this.validateConfiguration(maxParticipants, genderCondition);
 
-    const matchPost = await this.prisma.matchPost.create({
-      data: {
-        title,
-        content,
-        movieTitle,
-        theaterName,
-        showTime,
-        maxParticipants,
-        genderCondition: normalizeGenderCondition(genderCondition),
-        location,
-        userno,
-      },
-      include: POST_INCLUDE,
+    const matchPost = await this.prisma.$transaction(async (transaction) => {
+      const post = await transaction.matchPost.create({
+        data: {
+          title,
+          content,
+          movieTitle,
+          theaterName,
+          showTime,
+          maxParticipants,
+          genderCondition: normalizeGenderCondition(genderCondition),
+          location,
+          userno,
+        },
+        include: POST_INCLUDE,
+      });
+      await notifyMovieMatchSubscribers(transaction, post, request.movieCd);
+      return post;
     });
 
     return { matchPost: await this.presenter.one(matchPost) };
