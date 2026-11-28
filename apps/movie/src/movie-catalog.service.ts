@@ -56,9 +56,10 @@ export class MovieCatalogService {
     const safePage = Math.max(page || 1, 1);
     const safePageSize = Math.min(Math.max(pageSize || 24, 1), 48);
     const title = query.trim();
+    const matchingIds = title ? await this.findTitleMatches(title) : undefined;
     const genreName = genre.trim();
     const where = {
-      ...(title ? { title: { contains: title } } : {}),
+      ...(matchingIds ? { movieCd: { in: matchingIds } } : {}),
       ...(genreName ? { genre: { contains: genreName } } : {}),
     };
     const [total, movies] = await Promise.all([
@@ -83,6 +84,18 @@ export class MovieCatalogService {
       total,
       hasNext: safePage * safePageSize < total,
     };
+  }
+
+  private async findTitleMatches(title: string) {
+    const normalized = title.replace(/[\s|ㅣ│｜]+/g, '');
+    if (normalized.length === 0) return [];
+
+    const movies = await this.prisma.$queryRaw<Array<{ movieCd: number }>>`
+      SELECT movieCd
+      FROM Movie
+      WHERE LOCATE(${normalized}, REGEXP_REPLACE(title, '[[:space:]|ㅣ│｜]', '')) > 0
+    `;
+    return movies.map(({ movieCd }) => movieCd);
   }
 }
 
