@@ -6,6 +6,8 @@ import {
   isSameMovieTitle,
 } from './movie-title-matcher';
 
+const TITLE_SEPARATOR = /[ㅣ|│｜]/u;
+
 export interface TmdbCastMember {
   id: number;
   name?: string;
@@ -21,17 +23,42 @@ export class MovieTmdbClient {
     title: string,
     releaseYear?: number,
     alternateTitle?: string,
+    productionYear?: number,
   ) {
     try {
+      if (productionYear && productionYear !== releaseYear) {
+        return await this.findByProductionYear(
+          title,
+          productionYear,
+          releaseYear,
+          alternateTitle,
+        );
+      }
       const yearQuery = releaseYear
         ? `&primary_release_year=${releaseYear}`
         : '';
       const results = await this.search(title, yearQuery);
-      if (!releaseYear) return results[0] ?? null;
-      const yearMatch = results.find(
-        (movie) => Number(movie.release_date?.slice(0, 4)) === releaseYear,
-      );
-      if (yearMatch) return yearMatch;
+      const parts = title.split(TITLE_SEPARATOR).map((part) => part.trim());
+      const subtitle = parts.length === 2 && parts[0] ? parts[1] : '';
+      const matchesYear = (movie: { release_date?: string }) =>
+        !releaseYear || Number(movie.release_date?.slice(0, 4)) === releaseYear;
+      const yearMatches = results.filter(matchesYear);
+      const fullTitle = parts.join(' ');
+      const directMatch = this.findSeparatedTitle(yearMatches, fullTitle);
+      if (directMatch) return directMatch;
+      if (subtitle) {
+        const candidates = await this.search(subtitle, yearQuery).catch(
+          (error) => {
+            this.logger.warn(`Subtitle search failed for "${title}": ${error}`);
+            return [];
+          },
+        );
+        const subtitleMatch = this.findSeparatedTitle(
+          candidates.filter(matchesYear),
+          fullTitle,
+        );
+        if (subtitleMatch) return subtitleMatch;
+      }
 
       const originalTitle = getOriginalReleaseTitle(title);
       if (originalTitle) {
@@ -43,7 +70,7 @@ export class MovieTmdbClient {
       }
 
       return alternateTitle
-        ? await this.fetchAlternateTitle(alternateTitle)
+        ? await this.fetchAlternateTitle(alternateTitle, releaseYear)
         : null;
     } catch (error) {
       this.logger.warn(`fetchData failed for "${title}": ${error}`);
@@ -51,13 +78,94 @@ export class MovieTmdbClient {
     }
   }
 
-  private async fetchAlternateTitle(alternateTitle: string) {
+  private async findByProductionYear(
+    storedTitle: string,
+    productionYear: number,
+    releaseYear?: number,
+    alternateTitle?: string,
+  ) {
+    const title = getOriginalReleaseTitle(storedTitle) ?? storedTitle;
+    const yearQuery = `&primary_release_year=${productionYear}`;
+    const inYear = (movies: any[], year: number) =>
+      movies.filter(
+        (movie) => Number(movie.release_date?.slice(0, 4)) === year,
+      );
+    const localized = inYear(
+      await this.search(title, yearQuery),
+      productionYear,
+    );
+    const match = this.findSeparatedTitle(
+      localized,
+      title.split(TITLE_SEPARATOR).join(' '),
+    );
+    if (match || !alternateTitle) return match ?? null;
+
+    const english = inYear(
+      await this.search(alternateTitle, yearQuery),
+      productionYear,
+    );
+    const original = this.findTitleMatch(
+      english,
+      alternateTitle,
+      'title',
+      'original_title',
+    );
+    if (original) return original;
+
+    const seriesTitle = getSeriesBaseTitle(alternateTitle);
+    if (seriesTitle !== alternateTitle) return this.findTvTitle(seriesTitle);
+
+    if (!releaseYear) return null;
+    const localRelease = inYear(
+      await this.search(title, `&primary_release_year=${releaseYear}`),
+      releaseYear,
+    );
+    return (
+      this.findTitleMatch(
+        localRelease,
+        alternateTitle,
+        'title',
+        'original_title',
+      ) ?? null
+    );
+  }
+
+  private findSeparatedTitle(candidates: any[], fullTitle: string) {
+    return candidates.find((movie) =>
+      [movie.title, movie.original_title].some(
+        (candidate) =>
+          typeof candidate === 'string' &&
+          isSameMovieTitle(
+            candidate.split(TITLE_SEPARATOR).join(' '),
+            fullTitle,
+          ),
+      ),
+    );
+  }
+
+  private async fetchAlternateTitle(
+    alternateTitle: string,
+    releaseYear?: number,
+  ) {
     const title = getSeriesBaseTitle(alternateTitle);
-    const movies = await this.search(title);
+    const hasSeason = title !== alternateTitle;
+    const yearQuery = releaseYear ? `&primary_release_year=${releaseYear}` : '';
+    const movies = (await this.search(title, yearQuery)).filter(
+      (movie) =>
+        !releaseYear || Number(movie.release_date?.slice(0, 4)) === releaseYear,
+    );
     const movie = this.findTitleMatch(movies, title, 'title', 'original_title');
     if (movie) return { ...movie, media_type: 'movie' };
 
-    const shows = await this.search(title, '', 'tv');
+    return this.findTvTitle(title, hasSeason ? undefined : releaseYear);
+  }
+
+  private async findTvTitle(title: string, releaseYear?: number) {
+    const shows = (await this.search(title, '', 'tv')).filter(
+      (show) =>
+        !releaseYear ||
+        Number(show.first_air_date?.slice(0, 4)) === releaseYear,
+    );
     const show = this.findTitleMatch(shows, title, 'name', 'original_name');
     return show ? { ...show, media_type: 'tv' } : null;
   }
@@ -79,6 +187,7 @@ export class MovieTmdbClient {
     try {
       const response = await axios.get(this.creditsUrl(movieId), {
         headers: this.headers,
+        timeout: 5000,
       });
       return response.data?.cast ?? [];
     } catch (error) {
@@ -91,6 +200,7 @@ export class MovieTmdbClient {
     try {
       const response = await axios.get(this.creditsUrl(movieId), {
         headers: this.headers,
+        timeout: 5000,
       });
       return (
         response.data?.crew
@@ -113,7 +223,10 @@ export class MovieTmdbClient {
     const url = `https://api.themoviedb.org/3/search/${type}?query=${encodeURIComponent(
       title,
     )}&language=ko-KR${query}`;
-    const response = await axios.get(url, { headers: this.headers });
+    const response = await axios.get(url, {
+      headers: this.headers,
+      timeout: 5000,
+    });
     return response.data?.results ?? [];
   }
 
